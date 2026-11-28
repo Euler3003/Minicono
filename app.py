@@ -1,9 +1,10 @@
 """
-app.py - Interfaz web para graficar ensayos GDS: varias gráficas simultáneas
-y configuración reutilizable entre archivos.
+app.py - Interfaz web para graficar ensayos GDS: varias gráficas simultáneas,
+ajustes por columna y configuración reutilizable entre archivos.
 
 Ejecutar localmente:  streamlit run app.py
 """
+import copy
 import io
 import json
 import re
@@ -41,8 +42,43 @@ def _fijar(clave, opciones, defecto):
         st.session_state[clave] = defecto if defecto in opciones else opciones[0]
 
 
-def _seleccionar_todas(stages_disponibles):
-    st.session_state["rapido_stages"] = list(stages_disponibles)
+def _aplicar_ajustes_columna(ensayo, ajustes_col):
+    """Devuelve una copia del ensayo con los ajustes por columna ya sumados a los datos."""
+    if not ajustes_col:
+        return ensayo
+    df = ensayo.df.copy()
+    for a in ajustes_col:
+        columna = a["columna"]
+        if columna not in df.columns:
+            continue
+        mascara = df["stage"].isin(a["stages"])
+        df.loc[mascara, columna] = df.loc[mascara, columna] + a["valor"]
+    ensayo_ajustado = copy.copy(ensayo)
+    ensayo_ajustado.df = df
+    return ensayo_ajustado
+
+
+def _seleccionar_todas_aj(stages_disponibles):
+    st.session_state["aj_stages"] = list(stages_disponibles)
+
+
+def _agregar_ajuste_columna():
+    stages_sel = st.session_state.get("aj_stages", [])
+    columna = st.session_state.get("aj_col")
+    valor = float(st.session_state.get("aj_valor", 0.0))
+    if not stages_sel or columna is None or valor == 0:
+        return
+    lista = list(st.session_state.get("ajustes_columna", []))
+    lista.append({"stages": [int(s) for s in stages_sel], "columna": columna, "valor": valor})
+    st.session_state["ajustes_columna"] = lista
+
+
+def _quitar_ajuste_columna(indice):
+    st.session_state["ajustes_columna"].pop(indice)
+
+
+def _limpiar_ajustes_columna():
+    st.session_state["ajustes_columna"] = []
 
 
 def _eliminar(indice):
@@ -64,14 +100,23 @@ def _cargar_config():
                 int(k): tuple(v) for k, v in cfg["ajustes"].items()
             }
             st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
+        if "ajustes_columna" in cfg:
+            # Valida la estructura antes de guardarla
+            st.session_state["ajustes_columna"] = [
+                {"stages": [int(s) for s in a["stages"]],
+                 "columna": str(a["columna"]),
+                 "valor": float(a["valor"])}
+                for a in cfg["ajustes_columna"]
+            ]
         st.session_state["aviso_cfg"] = ("ok", f"Configuración cargada: {archivo_cfg.name}")
-    except (ValueError, TypeError, AttributeError, UnicodeDecodeError):
+    except (ValueError, TypeError, AttributeError, KeyError, UnicodeDecodeError):
         st.session_state["aviso_cfg"] = ("error", "El archivo de configuración no es válido.")
 
 
 if "graficas" not in st.session_state:
     st.session_state["graficas"] = []
 graficas = st.session_state["graficas"]
+st.session_state.setdefault("ajustes_columna", [])
 
 archivo = st.sidebar.file_uploader("Archivo .gds", type=["gds", "csv"])
 
@@ -96,9 +141,13 @@ except ValueError as err:
     st.error(f"No se pudo leer el archivo: {err}")
     st.stop()
 
+# Los ajustes por columna se aplican a los datos antes de graficar y de mostrarlos
+ensayo = _aplicar_ajustes_columna(ensayo, st.session_state["ajustes_columna"])
+
 ejes = opciones_ejes(ensayo)
 claves = list(ejes)
 escalas = list(ESCALAS)
+columnas_num = [c for c in ensayo.df.select_dtypes("number").columns if c != "stage"]
 
 st.sidebar.subheader("Ejes")
 _fijar("x", claves, "t")
@@ -152,9 +201,10 @@ desplazamiento = st.sidebar.number_input(
 st.sidebar.subheader("Unir stages")
 with st.sidebar.expander("Desplazar cada stage"):
     st.caption(
-        "Suma un valor a cada stage, en las unidades del eje mostrado. "
-        "Por ejemplo, para colocar un stage debajo de otro, usa Desp. Y "
-        "con el valor del final del stage anterior."
+        "Suma un valor al desplazamiento de cada stage en el eje mostrado (Desp. X o Desp. Y, "
+        "después de intercambiar ejes), en las unidades de ese eje. Un valor positivo desplaza "
+        "el stage hacia la derecha o hacia arriba; con «Invertir eje Y» el número sigue "
+        "aumentando, aunque el stage se vea hacia abajo."
     )
     _fijar("eje_union", ["Y", "X"], "Y")
     eje_union = st.radio("Unir sobre el eje", ["Y", "X"], key="eje_union", horizontal=True)
@@ -162,28 +212,6 @@ with st.sidebar.expander("Desplazar cada stage"):
         st.session_state["ajustes_guardados"] = ajustes_union(
             ensayo, x, y, intercambiar, todas, eje=eje_union.lower()
         )
-        st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
-
-    st.markdown("**Ajuste rápido**")
-    st.caption("Suma un valor a todos los puntos de los stages elegidos, en el eje indicado.")
-    st.button(
-        "Seleccionar todas las stages",
-        on_click=_seleccionar_todas,
-        args=(todas,),
-    )
-    rapido_stages = st.multiselect("Stages a ajustar", todas, key="rapido_stages")
-    rapido_eje = st.radio("Eje del ajuste", ["X", "Y"], key="rapido_eje", horizontal=True)
-    rapido_valor = st.number_input(
-        "Valor a sumar", key="rapido_valor", value=0.0, step=0.1, format="%.3f"
-    )
-    if st.button("Aplicar ajuste rápido"):
-        ajustes_nuevos = dict(st.session_state.get("ajustes_guardados", {}))
-        indice = 0 if rapido_eje == "X" else 1
-        for s in rapido_stages:
-            desp = list(ajustes_nuevos.get(s, (0.0, 0.0)))
-            desp[indice] += rapido_valor
-            ajustes_nuevos[s] = tuple(desp)
-        st.session_state["ajustes_guardados"] = ajustes_nuevos
         st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
 
     base = st.session_state.get("ajustes_guardados", {})
@@ -197,6 +225,36 @@ with st.sidebar.expander("Desplazar cada stage"):
     editada = st.data_editor(
         tabla, hide_index=True, disabled=["Stage"], key=f"ajustes_{version}"
     )
+
+    st.markdown("**Ajuste por columna**")
+    st.caption(
+        "Suma un valor a una columna de los datos (p. ej. Deformación axial o Carga) en los "
+        "stages elegidos. Un valor negativo resta. Afecta a los datos, no solo a la posición "
+        "en el gráfico."
+    )
+    st.button("Seleccionar todas las stages", on_click=_seleccionar_todas_aj, args=(todas,))
+    st.multiselect("Stages", todas, key="aj_stages")
+    st.selectbox(
+        "Columna", columnas_num, key="aj_col", format_func=lambda c: ejes.get(c, c)
+    )
+    st.number_input("Valor a sumar", key="aj_valor", value=0.0, step=0.1, format="%.3f")
+    st.button("Agregar ajuste de columna", on_click=_agregar_ajuste_columna)
+
+    lista_aj = st.session_state["ajustes_columna"]
+    for i, a in enumerate(lista_aj):
+        c1, c2 = st.columns([4, 1])
+        c1.write(
+            f"Stages {a['stages']}: {ejes.get(a['columna'], a['columna'])} {a['valor']:+g}"
+        )
+        c2.button(
+            "Quitar",
+            key=f"quitar_aj_{i}_{a['columna']}",
+            on_click=_quitar_ajuste_columna,
+            args=(i,),
+        )
+    if lista_aj:
+        st.button("Quitar todos los ajustes de columna", on_click=_limpiar_ajustes_columna)
+
 ajustes = {
     int(f["Stage"]): (float(f["Desp. X"]), float(f["Desp. Y"]))
     for _, f in editada.iterrows()
@@ -247,6 +305,7 @@ cfg_actual = {
     "stages": [int(s) for s in stages], "mediana": int(mediana),
     "eje_union": eje_union,
     "ajustes": {str(k): list(v) for k, v in ajustes.items()},
+    "ajustes_columna": st.session_state["ajustes_columna"],
 }
 st.sidebar.download_button(
     "Guardar configuración (.json)",
@@ -298,7 +357,6 @@ with st.expander("Datos"):
     df = ensayo.df
     f1, f2 = st.columns([1, 2])
     filtro_stages = f1.multiselect("Stages", todas, default=todas, key="filtro_stages")
-    columnas_num = [c for c in df.select_dtypes("number").columns if c != "stage"]
     filtro_cols = f2.multiselect(
         "Filtrar por columnas",
         columnas_num,
