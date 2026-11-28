@@ -1,4 +1,4 @@
-    """
+"""
 app.py - Interfaz web para graficar ensayos GDS: varias gráficas simultáneas
 y configuración reutilizable entre archivos.
 
@@ -26,7 +26,7 @@ CLAVES_CONFIG = [
 
 def _png(fig):
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=150)
+    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight")
     return buf.getvalue()
 
 
@@ -197,7 +197,7 @@ fig, avisos = graficar(
     desplazamiento=desplazamiento, mediana=mediana,
     invertir_y=invertir_y, limites=limites or None, ajustes=ajustes,
 )
-fig.suptitle(titulo_final, fontweight="bold")
+fig.suptitle(titulo_final, fontweight="bold", y=1.02)
 png_actual = _png(fig)
 
 # Al pulsar el botón se guarda una copia de la figura (y su título) en el panel
@@ -232,7 +232,7 @@ for aviso in avisos:
     st.warning(aviso)
 
 st.subheader("Vista previa")
-st.pyplot(fig)
+st.pyplot(fig, bbox_inches="tight")
 plt.close(fig)
 st.download_button(
     "Descargar figura (PNG)",
