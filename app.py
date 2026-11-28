@@ -1,9 +1,11 @@
-"""
-app.py - Interfaz web para graficar ensayos GDS, con varias gráficas simultáneas.
+    """
+app.py - Interfaz web para graficar ensayos GDS: varias gráficas simultáneas
+y configuración reutilizable entre archivos.
 
 Ejecutar localmente:  streamlit run app.py
 """
 import io
+import json
 import re
 
 import matplotlib.pyplot as plt
@@ -15,23 +17,11 @@ from gds_core import ESCALAS, ajustes_union, graficar, leer_gds, opciones_ejes, 
 st.set_page_config(page_title="Visualizador GDS", layout="wide")
 st.title("Visualizador de ensayos GDS")
 
-archivo = st.sidebar.file_uploader("Archivo .gds", type=["gds", "csv"])
-if archivo is None:
-    st.info("Sube un archivo .gds para empezar.")
-    st.stop()
-
-try:
-    ensayo = leer_gds(archivo.getvalue(), nombre=archivo.name.rsplit(".", 1)[0])
-except ValueError as err:
-    st.error(f"No se pudo leer el archivo: {err}")
-    st.stop()
-
-# Las gráficas guardadas pertenecen a un ensayo: si cambia el archivo, el panel se reinicia.
-clave_archivo = (archivo.name, archivo.size)
-if st.session_state.get("clave_archivo") != clave_archivo:
-    st.session_state["clave_archivo"] = clave_archivo
-    st.session_state["graficas"] = []
-graficas = st.session_state["graficas"]
+# Widgets que forman la configuración guardable (se conservan al cambiar de archivo).
+CLAVES_CONFIG = [
+    "x", "y", "intercambiar", "escala_x", "escala_y", "invertir_y",
+    "modo", "desplazamiento", "stages", "mediana", "eje_union",
+]
 
 
 def _png(fig):
@@ -45,32 +35,82 @@ def _nombre_archivo(titulo):
     return f"{base or 'grafico'}.png"
 
 
+def _fijar(clave, opciones, defecto):
+    """Conserva el valor actual si es válido para el archivo cargado; si no, usa el defecto."""
+    if st.session_state.get(clave) not in opciones:
+        st.session_state[clave] = defecto if defecto in opciones else opciones[0]
+
+
 def _eliminar(indice):
     st.session_state["graficas"].pop(indice)
 
 
+def _cargar_config():
+    """Se ejecuta al subir un .json de configuración, antes de redibujar los widgets."""
+    archivo_cfg = st.session_state.get("cfg_up")
+    if archivo_cfg is None:
+        return
+    try:
+        cfg = json.loads(archivo_cfg.getvalue().decode("utf-8"))
+        for clave in CLAVES_CONFIG:
+            if clave in cfg:
+                st.session_state[clave] = cfg[clave]
+        if "ajustes" in cfg:
+            st.session_state["ajustes_guardados"] = {
+                int(k): tuple(v) for k, v in cfg["ajustes"].items()
+            }
+            st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
+        st.session_state["aviso_cfg"] = ("ok", f"Configuración cargada: {archivo_cfg.name}")
+    except (ValueError, TypeError, AttributeError, UnicodeDecodeError):
+        st.session_state["aviso_cfg"] = ("error", "El archivo de configuración no es válido.")
+
+
+if "graficas" not in st.session_state:
+    st.session_state["graficas"] = []
+graficas = st.session_state["graficas"]
+
+archivo = st.sidebar.file_uploader("Archivo .gds", type=["gds", "csv"])
+
+st.sidebar.subheader("Configuración")
+st.sidebar.file_uploader(
+    "Cargar configuración (.json)", type=["json"], key="cfg_up", on_change=_cargar_config
+)
+if "aviso_cfg" in st.session_state:
+    tipo, mensaje = st.session_state.pop("aviso_cfg")
+    if tipo == "ok":
+        st.sidebar.success(mensaje)
+    else:
+        st.sidebar.error(mensaje)
+
+if archivo is None:
+    st.info("Sube un archivo .gds para empezar.")
+    st.stop()
+
+try:
+    ensayo = leer_gds(archivo.getvalue(), nombre=archivo.name.rsplit(".", 1)[0])
+except ValueError as err:
+    st.error(f"No se pudo leer el archivo: {err}")
+    st.stop()
+
 ejes = opciones_ejes(ensayo)
 claves = list(ejes)
-etiquetas = [ejes[k] for k in claves]
-
-
-def _indice(clave, por_defecto):
-    return claves.index(clave) if clave in claves else por_defecto
-
+escalas = list(ESCALAS)
 
 st.sidebar.subheader("Ejes")
-x = st.sidebar.selectbox(
-    "Eje X", claves, index=_indice("t", 0), format_func=lambda k: ejes[k]
-)
-y = st.sidebar.selectbox(
-    "Eje Y", claves, index=_indice("desp_axial", 0), format_func=lambda k: ejes[k]
-)
-intercambiar = st.sidebar.checkbox("Intercambiar X e Y")
-escalas = list(ESCALAS)
-escala_x = st.sidebar.radio("Escala X", escalas, horizontal=True)
-escala_y = st.sidebar.radio("Escala Y", escalas, horizontal=True)
+_fijar("x", claves, "t")
+x = st.sidebar.selectbox("Eje X", claves, key="x", format_func=lambda k: ejes[k])
+_fijar("y", claves, "desp_axial")
+y = st.sidebar.selectbox("Eje Y", claves, key="y", format_func=lambda k: ejes[k])
+st.session_state.setdefault("intercambiar", False)
+intercambiar = st.sidebar.checkbox("Intercambiar X e Y", key="intercambiar")
+_fijar("escala_x", escalas, escalas[0])
+escala_x = st.sidebar.radio("Escala X", escalas, key="escala_x", horizontal=True)
+_fijar("escala_y", escalas, escalas[0])
+escala_y = st.sidebar.radio("Escala Y", escalas, key="escala_y", horizontal=True)
+st.session_state.setdefault("invertir_y", False)
 invertir_y = st.sidebar.checkbox(
     "Invertir eje Y (valores hacia abajo)",
+    key="invertir_y",
     help="Útil para perfiles de profundidad: el origen queda arriba.",
 )
 
@@ -79,7 +119,7 @@ xc, yc = (y, x) if intercambiar else (x, y)
 
 st.sidebar.subheader("Zoom")
 limites = {}
-if st.sidebar.checkbox("Límites manuales"):
+if st.sidebar.checkbox("Límites manuales", key="lim_on"):
     c1, c2 = st.sidebar.columns(2)
     limites["xmin"] = c1.number_input("X mín", value=float(ensayo.df[xc].min()), key=f"xmin_{xc}")
     limites["xmax"] = c2.number_input("X máx", value=float(ensayo.df[xc].max()), key=f"xmax_{xc}")
@@ -88,17 +128,22 @@ if st.sidebar.checkbox("Límites manuales"):
 
 st.sidebar.subheader("Stages")
 todas = sorted(ensayo.df["stage"].unique().tolist())
-stages = st.sidebar.multiselect("Stages a mostrar", todas, default=todas)
+# Conserva los stages elegidos que existan en este archivo
+st.session_state["stages"] = [s for s in st.session_state.get("stages", todas) if s in todas]
+stages = st.sidebar.multiselect("Stages a mostrar", todas, key="stages")
+_fijar("modo", ["conjunto", "superpuesto"], "conjunto")
 modo = st.sidebar.radio(
     "Modo",
     ["conjunto", "superpuesto"],
+    key="modo",
     help="Conjunto: tiempo absoluto. Superpuesto: cada stage arranca en t = 0.",
 )
-desplazamiento = 0.0
-if modo == "superpuesto":
-    desplazamiento = st.sidebar.number_input(
-        "Separación vertical entre stages", value=0.0, step=0.5
-    )
+desplazamiento = st.sidebar.number_input(
+    "Separación vertical entre stages",
+    key="desplazamiento",
+    step=0.5,
+    help="Solo aplica en modo superpuesto.",
+)
 
 st.sidebar.subheader("Unir stages")
 with st.sidebar.expander("Desplazar cada stage"):
@@ -107,20 +152,21 @@ with st.sidebar.expander("Desplazar cada stage"):
         "Por ejemplo, para colocar un stage debajo de otro, usa Desp. Y "
         "con el valor del final del stage anterior."
     )
-    eje_union = st.radio("Unir sobre el eje", ["Y", "X"], horizontal=True)
+    _fijar("eje_union", ["Y", "X"], "Y")
+    eje_union = st.radio("Unir sobre el eje", ["Y", "X"], key="eje_union", horizontal=True)
     if st.button("Calcular unión automática"):
-        st.session_state["base_ajustes"] = ajustes_union(
+        st.session_state["ajustes_guardados"] = ajustes_union(
             ensayo, x, y, intercambiar, todas, eje=eje_union.lower()
         )
         st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
-    base = st.session_state.get("base_ajustes", {})
+    base = st.session_state.get("ajustes_guardados", {})
     version = st.session_state.get("version_ajuste", 0)
     tabla = pd.DataFrame({
         "Stage": todas,
         "Desp. X": [base.get(s, (0.0, 0.0))[0] for s in todas],
         "Desp. Y": [base.get(s, (0.0, 0.0))[1] for s in todas],
     })
-    # La clave cambia al recalcular, así la tabla muestra los valores nuevos
+    # La clave cambia al recalcular o cargar configuración, así la tabla muestra los valores nuevos
     editada = st.data_editor(
         tabla, hide_index=True, disabled=["Stage"], key=f"ajustes_{version}"
     )
@@ -128,9 +174,12 @@ ajustes = {
     int(f["Stage"]): (float(f["Desp. X"]), float(f["Desp. Y"]))
     for _, f in editada.iterrows()
 }
+# Guarda los desplazamientos editados para reutilizarlos con otro archivo
+st.session_state["ajustes_guardados"] = ajustes
 
 st.sidebar.subheader("Filtro")
-mediana = st.sidebar.slider("Mediana móvil (1 = sin filtro)", 1, 21, 1, step=2)
+st.session_state.setdefault("mediana", 1)
+mediana = st.sidebar.slider("Mediana móvil (1 = sin filtro)", 1, 21, key="mediana", step=2)
 
 st.sidebar.subheader("Gráfica")
 titulo = st.sidebar.text_input(
@@ -162,6 +211,22 @@ if st.sidebar.button("Agregar al panel", type="primary"):
 
 if st.sidebar.button("Limpiar panel"):
     graficas.clear()
+
+# Exportar la configuración actual (ejes, escalas, stages, modo, desplazamientos, etc.)
+cfg_actual = {
+    "x": x, "y": y, "intercambiar": intercambiar,
+    "escala_x": escala_x, "escala_y": escala_y, "invertir_y": invertir_y,
+    "modo": modo, "desplazamiento": float(desplazamiento),
+    "stages": [int(s) for s in stages], "mediana": int(mediana),
+    "eje_union": eje_union,
+    "ajustes": {str(k): list(v) for k, v in ajustes.items()},
+}
+st.sidebar.download_button(
+    "Guardar configuración (.json)",
+    json.dumps(cfg_actual, ensure_ascii=False, indent=2).encode("utf-8"),
+    file_name="configuracion_gds.json",
+    mime="application/json",
+)
 
 for aviso in avisos:
     st.warning(aviso)
