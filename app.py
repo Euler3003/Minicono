@@ -159,6 +159,24 @@ with st.sidebar.expander("Desplazar cada stage"):
             ensayo, x, y, intercambiar, todas, eje=eje_union.lower()
         )
         st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
+
+    st.markdown("**Ajuste rápido**")
+    st.caption("Suma un valor a todos los puntos de los stages elegidos, en el eje indicado.")
+    rapido_stages = st.multiselect("Stages a ajustar", todas, key="rapido_stages")
+    rapido_eje = st.radio("Eje del ajuste", ["X", "Y"], key="rapido_eje", horizontal=True)
+    rapido_valor = st.number_input(
+        "Valor a sumar", key="rapido_valor", value=0.0, step=0.1, format="%.3f"
+    )
+    if st.button("Aplicar ajuste rápido"):
+        ajustes_nuevos = dict(st.session_state.get("ajustes_guardados", {}))
+        indice = 0 if rapido_eje == "X" else 1
+        for s in rapido_stages:
+            desp = list(ajustes_nuevos.get(s, (0.0, 0.0)))
+            desp[indice] += rapido_valor
+            ajustes_nuevos[s] = tuple(desp)
+        st.session_state["ajustes_guardados"] = ajustes_nuevos
+        st.session_state["version_ajuste"] = st.session_state.get("version_ajuste", 0) + 1
+
     base = st.session_state.get("ajustes_guardados", {})
     version = st.session_state.get("version_ajuste", 0)
     tabla = pd.DataFrame({
