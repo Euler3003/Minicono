@@ -41,6 +41,10 @@ def _fijar(clave, opciones, defecto):
         st.session_state[clave] = defecto if defecto in opciones else opciones[0]
 
 
+def _seleccionar_todas(stages_disponibles):
+    st.session_state["rapido_stages"] = list(stages_disponibles)
+
+
 def _eliminar(indice):
     st.session_state["graficas"].pop(indice)
 
@@ -162,6 +166,11 @@ with st.sidebar.expander("Desplazar cada stage"):
 
     st.markdown("**Ajuste rápido**")
     st.caption("Suma un valor a todos los puntos de los stages elegidos, en el eje indicado.")
+    st.button(
+        "Seleccionar todas las stages",
+        on_click=_seleccionar_todas,
+        args=(todas,),
+    )
     rapido_stages = st.multiselect("Stages a ajustar", todas, key="rapido_stages")
     rapido_eje = st.radio("Eje del ajuste", ["X", "Y"], key="rapido_eje", horizontal=True)
     rapido_valor = st.number_input(
@@ -286,4 +295,35 @@ for i, g in enumerate(graficas):
 with st.expander("Resumen de lectura"):
     st.json(resumen(ensayo), expanded=True)
 with st.expander("Datos"):
-    st.dataframe(ensayo.df)
+    df = ensayo.df
+    f1, f2 = st.columns([1, 2])
+    filtro_stages = f1.multiselect("Stages", todas, default=todas, key="filtro_stages")
+    columnas_num = [c for c in df.select_dtypes("number").columns if c != "stage"]
+    filtro_cols = f2.multiselect(
+        "Filtrar por columnas",
+        columnas_num,
+        key="filtro_cols",
+        format_func=lambda c: ejes.get(c, c),
+    )
+    mascara = df["stage"].isin(filtro_stages)
+    for col in filtro_cols:
+        serie = df[col]
+        vmin, vmax = float(serie.min()), float(serie.max())
+        if vmin == vmax:
+            continue
+        # La clave incluye el rango: si cambia el archivo, el filtro vuelve a abarcar todo
+        rango = st.slider(
+            ejes.get(col, col),
+            vmin, vmax, (vmin, vmax),
+            key=f"rango_{col}_{vmin:.6g}_{vmax:.6g}",
+        )
+        mascara &= serie.between(*rango)
+    filtrado = df[mascara]
+    st.caption(f"{len(filtrado)} de {len(df)} filas")
+    st.dataframe(filtrado)
+    st.download_button(
+        "Descargar datos filtrados (CSV)",
+        filtrado.to_csv(index=False).encode("utf-8"),
+        file_name="datos_filtrados.csv",
+        mime="text/csv",
+    )
