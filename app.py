@@ -1,10 +1,12 @@
 """
-app.py - Interfaz web para graficar ensayos GDS.
+app.py - Interfaz web para graficar ensayos GDS, con varias gráficas simultáneas.
 
 Ejecutar localmente:  streamlit run app.py
 """
 import io
+import re
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
@@ -24,12 +26,37 @@ except ValueError as err:
     st.error(f"No se pudo leer el archivo: {err}")
     st.stop()
 
+# Las gráficas guardadas pertenecen a un ensayo: si cambia el archivo, el panel se reinicia.
+clave_archivo = (archivo.name, archivo.size)
+if st.session_state.get("clave_archivo") != clave_archivo:
+    st.session_state["clave_archivo"] = clave_archivo
+    st.session_state["graficas"] = []
+graficas = st.session_state["graficas"]
+
+
+def _png(fig):
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150)
+    return buf.getvalue()
+
+
+def _nombre_archivo(titulo):
+    base = re.sub(r"[^\w\- ]+", "", titulo).strip().replace(" ", "_")
+    return f"{base or 'grafico'}.png"
+
+
+def _eliminar(indice):
+    st.session_state["graficas"].pop(indice)
+
+
 ejes = opciones_ejes(ensayo)
 claves = list(ejes)
 etiquetas = [ejes[k] for k in claves]
 
+
 def _indice(clave, por_defecto):
     return claves.index(clave) if clave in claves else por_defecto
+
 
 st.sidebar.subheader("Ejes")
 x = st.sidebar.selectbox(
@@ -105,6 +132,14 @@ ajustes = {
 st.sidebar.subheader("Filtro")
 mediana = st.sidebar.slider("Mediana móvil (1 = sin filtro)", 1, 21, 1, step=2)
 
+st.sidebar.subheader("Gráfica")
+titulo = st.sidebar.text_input(
+    "Título de la gráfica",
+    placeholder="Ej.: Desp. axial vs t – Stage 2",
+)
+titulo_final = titulo.strip() or f"Gráfica {len(graficas) + 1}"
+
+# --- Gráfica con la configuración actual ---
 fig, avisos = graficar(
     ensayo, x, y,
     intercambiar=intercambiar,
@@ -113,13 +148,57 @@ fig, avisos = graficar(
     desplazamiento=desplazamiento, mediana=mediana,
     invertir_y=invertir_y, limites=limites or None, ajustes=ajustes,
 )
+fig.suptitle(titulo_final, fontweight="bold")
+png_actual = _png(fig)
+
+# Al pulsar el botón se guarda una copia de la figura (y su título) en el panel
+if st.sidebar.button("Agregar al panel", type="primary"):
+    graficas.append({
+        "titulo": titulo_final,
+        "archivo": _nombre_archivo(titulo_final),
+        "png": png_actual,
+    })
+    st.sidebar.success(f"Añadida: {titulo_final}")
+
+if st.sidebar.button("Limpiar panel"):
+    graficas.clear()
+
 for aviso in avisos:
     st.warning(aviso)
-st.pyplot(fig)
 
-buf = io.BytesIO()
-fig.savefig(buf, format="png", dpi=150)
-st.download_button("Descargar figura (PNG)", buf.getvalue(), file_name="grafico.png", mime="image/png")
+st.subheader("Vista previa")
+st.pyplot(fig)
+plt.close(fig)
+st.download_button(
+    "Descargar figura (PNG)",
+    png_actual,
+    file_name=_nombre_archivo(titulo_final),
+    mime="image/png",
+)
+
+st.subheader(f"Panel de gráficas ({len(graficas)})")
+if not graficas:
+    st.caption("Configura una gráfica, escribe su título y pulsa «Agregar al panel».")
+
+columnas = st.columns(2)
+for i, g in enumerate(graficas):
+    with columnas[i % 2].container(border=True):
+        st.markdown(f"**{g['titulo']}**")
+        st.image(g["png"])
+        c1, c2 = st.columns(2)
+        c1.download_button(
+            "Descargar PNG",
+            g["png"],
+            file_name=g["archivo"],
+            mime="image/png",
+            key=f"descarga_{i}_{g['archivo']}",
+        )
+        c2.button(
+            "Eliminar",
+            key=f"eliminar_{i}_{g['archivo']}",
+            on_click=_eliminar,
+            args=(i,),
+        )
 
 with st.expander("Resumen de lectura"):
     st.json(resumen(ensayo), expanded=True)
